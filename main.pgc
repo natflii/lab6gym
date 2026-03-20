@@ -1,0 +1,369 @@
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+EXEC SQL INCLUDE sqlca;
+
+void read_line(char *buffer, int size) {
+    if (fgets(buffer, size, stdin) != NULL) {
+        buffer[strcspn(buffer, "\n")] = '\0';
+    }
+}
+
+int read_int() {
+    char buf[64];
+    read_line(buf, sizeof(buf));
+    return atoi(buf);
+}
+
+double read_double() {
+    char buf[64];
+    read_line(buf, sizeof(buf));
+    return atof(buf);
+}
+
+int sql_error(const char *msg) {
+    if (sqlca.sqlcode < 0) {
+        printf("\n%s\n", msg);
+        printf("SQLCODE = %ld\n", sqlca.sqlcode);
+        printf("SQLERRM = %s\n\n", sqlca.sqlerrm.sqlerrmc);
+        EXEC SQL ROLLBACK;
+        return 1;
+    }
+    return 0;
+}
+
+void connect_db(const char *user, const char *password) {
+    EXEC SQL BEGIN DECLARE SECTION;
+        char db_user[64];
+        char db_pass[64];
+    EXEC SQL END DECLARE SECTION;
+
+    strcpy(db_user, user);
+    strcpy(db_pass, password);
+
+    EXEC SQL CONNECT TO gym_db2 USER :db_user USING :db_pass;
+    if (sqlca.sqlcode != 0) {
+        printf("Ошибка подключения к gym_db2\n");
+        printf("SQLERRM = %s\n", sqlca.sqlerrm.sqlerrmc);
+        exit(1);
+    }
+
+    EXEC SQL SET AUTOCOMMIT TO OFF;
+    printf("\nПодключение к gym_db2 успешно!\n");
+}
+
+
+int is_admin_user() {
+    EXEC SQL BEGIN DECLARE SECTION;
+        int flag;
+    EXEC SQL END DECLARE SECTION;
+
+    EXEC SQL SELECT CASE
+                       WHEN current_user = 'darya'
+                            OR pg_has_role(current_user, 'admin_role', 'member')
+                       THEN 1 ELSE 0
+                   END
+             INTO :flag;
+
+    if (sqlca.sqlcode != 0) {
+        EXEC SQL ROLLBACK;
+        return 0;
+    }
+
+    EXEC SQL COMMIT;
+    return flag;
+}
+
+void show_all_clients() {
+    EXEC SQL BEGIN DECLARE SECTION;
+        int id;
+        char full_name[128];
+        char membership_type[64];
+        char trainer_name[64];
+        int visits_per_week;
+        double monthly_fee;
+    EXEC SQL END DECLARE SECTION;
+
+    EXEC SQL DECLARE cur_all CURSOR FOR
+        SELECT id, full_name, membership_type, trainer_name, visits_per_week, monthly_fee
+        FROM clients
+        ORDER BY id;
+
+    EXEC SQL OPEN cur_all;
+    if (sql_error("Ошибка открытия курсора")) return;
+
+    printf("\n--------------------------------------------------------------------------------\n");
+    printf("%-5s %-22s %-15s %-15s %-10s %-10s\n",
+           "ID", "ФИО", "Абонемент", "Тренер", "Посещ.", "Оплата");
+    printf("--------------------------------------------------------------------------------\n");
+
+    while (1) {
+        EXEC SQL FETCH cur_all INTO
+            :id, :full_name, :membership_type, :trainer_name, :visits_per_week, :monthly_fee;
+
+        if (sqlca.sqlcode == 100) break;
+
+        if (sql_error("Ошибка чтения данных")) break;
+
+        printf("%-5d %-22s %-15s %-15s %-10d %-10.2f\n",
+               id, full_name, membership_type, trainer_name, visits_per_week, monthly_fee);
+    }
+
+    printf("--------------------------------------------------------------------------------\n");
+
+    EXEC SQL CLOSE cur_all;
+    EXEC SQL COMMIT;
+}
+
+void search_by_trainer() {
+    EXEC SQL BEGIN DECLARE SECTION;
+        char trainer[64];
+        int id;
+        char full_name[128];
+        char membership_type[64];
+        char trainer_name[64];
+        int visits_per_week;
+        double monthly_fee;
+    EXEC SQL END DECLARE SECTION;
+
+    printf("Введите имя тренера: ");
+    read_line(trainer, sizeof(trainer));
+
+    EXEC SQL DECLARE cur_search CURSOR FOR
+        SELECT id, full_name, membership_type, trainer_name, visits_per_week, monthly_fee
+        FROM clients
+        WHERE trainer_name ILIKE :trainer
+        ORDER BY id;
+
+    EXEC SQL OPEN cur_search;
+    if (sql_error("Ошибка открытия курсора поиска")) return;
+
+    printf("\n--------------------------------------------------------------------------------\n");
+    printf("%-5s %-22s %-15s %-15s %-10s %-10s\n",
+           "ID", "ФИО", "Абонемент", "Тренер", "Посещ.", "Оплата");
+    printf("--------------------------------------------------------------------------------\n");
+
+    while (1) {
+        EXEC SQL FETCH cur_search INTO
+            :id, :full_name, :membership_type, :trainer_name, :visits_per_week, :monthly_fee;
+
+        if (sqlca.sqlcode == 100) break;
+
+        if (sql_error("Ошибка чтения результатов поиска")) break;
+
+        printf("%-5d %-22s %-15s %-15s %-10d %-10.2f\n",
+               id, full_name, membership_type, trainer_name, visits_per_week, monthly_fee);
+    }
+
+    printf("--------------------------------------------------------------------------------\n");
+
+    EXEC SQL CLOSE cur_search;
+    EXEC SQL COMMIT;
+}
+
+void add_client_menu() {
+    EXEC SQL BEGIN DECLARE SECTION;
+        char full_name[128];
+        char membership_type[64];
+        char trainer_name[64];
+        int visits_per_week;
+        double monthly_fee;
+    EXEC SQL END DECLARE SECTION;
+
+    printf("Введите ФИО: ");
+    read_line(full_name, sizeof(full_name));
+
+    printf("Введите тип абонемента: ");
+    read_line(membership_type, sizeof(membership_type));
+
+    printf("Введите имя тренера: ");
+    read_line(trainer_name, sizeof(trainer_name));
+
+    printf("Введите посещений в неделю: ");
+    visits_per_week = read_int();
+
+    printf("Введите месячную оплату: ");
+    monthly_fee = read_double();
+
+    EXEC SQL INSERT INTO clients(full_name, membership_type, trainer_name, visits_per_week, monthly_fee)
+             VALUES (:full_name, :membership_type, :trainer_name, :visits_per_week, :monthly_fee);
+
+    if (sql_error("Ошибка при добавлении клиента")) return;
+
+    EXEC SQL COMMIT;
+    printf("Клиент успешно добавлен.\n");
+}
+
+void update_client_menu() {
+    EXEC SQL BEGIN DECLARE SECTION;
+        int id;
+        char full_name[128];
+        char membership_type[64];
+        char trainer_name[64];
+        int visits_per_week;
+        double monthly_fee;
+    EXEC SQL END DECLARE SECTION;
+
+    printf("Введите ID клиента: ");
+    id = read_int();
+
+    printf("Введите новое ФИО: ");
+    read_line(full_name, sizeof(full_name));
+
+    printf("Введите новый тип абонемента: ");
+    read_line(membership_type, sizeof(membership_type));
+
+    printf("Введите нового тренера: ");
+    read_line(trainer_name, sizeof(trainer_name));
+
+    printf("Введите новое количество посещений в неделю: ");
+    visits_per_week = read_int();
+
+    printf("Введите новую месячную оплату: ");
+    monthly_fee = read_double();
+
+    EXEC SQL UPDATE clients
+             SET full_name = :full_name,
+                 membership_type = :membership_type,
+                 trainer_name = :trainer_name,
+                 visits_per_week = :visits_per_week,
+                 monthly_fee = :monthly_fee
+             WHERE id = :id;
+
+    if (sql_error("Ошибка при обновлении клиента")) return;
+
+    EXEC SQL COMMIT;
+    printf("Клиент успешно обновлен.\n");
+}
+
+void delete_by_trainer_menu() {
+    EXEC SQL BEGIN DECLARE SECTION;
+        char trainer_name[64];
+    EXEC SQL END DECLARE SECTION;
+
+    printf("Введите имя тренера: ");
+    read_line(trainer_name, sizeof(trainer_name));
+
+    EXEC SQL DELETE FROM clients
+             WHERE trainer_name ILIKE :trainer_name;
+
+    if (sql_error("Ошибка при удалении клиентов")) return;
+
+    EXEC SQL COMMIT;
+    printf("Клиенты успешно удалены.\n");
+}
+
+void clear_clients_menu() {
+    EXEC SQL TRUNCATE TABLE clients RESTART IDENTITY;
+
+    if (sql_error("Ошибка при очистке таблицы")) return;
+
+    EXEC SQL COMMIT;
+    printf("Таблица clients очищена.\n");
+}
+
+void create_user_menu() {
+    EXEC SQL BEGIN DECLARE SECTION;
+        char username[64];
+        char userpassword[64];
+        char rolename[64];
+        char sql1[256];
+        char sql2[256];
+    EXEC SQL END DECLARE SECTION;
+
+    printf("Введите имя нового пользователя: ");
+    read_line(username, sizeof(username));
+
+    printf("Введите пароль: ");
+    read_line(userpassword, sizeof(userpassword));
+
+    printf("Введите роль (admin_role / guest_role): ");
+    read_line(rolename, sizeof(rolename));
+
+    snprintf(sql1, sizeof(sql1),
+             "CREATE USER \"%s\" WITH PASSWORD '%s'",
+             username, userpassword);
+
+    snprintf(sql2, sizeof(sql2),
+             "GRANT %s TO \"%s\"",
+             rolename, username);
+
+    EXEC SQL EXECUTE IMMEDIATE :sql1;
+    if (sql_error("Ошибка при создании пользователя")) return;
+
+    EXEC SQL EXECUTE IMMEDIATE :sql2;
+    if (sql_error("Ошибка при выдаче роли")) return;
+
+    EXEC SQL COMMIT;
+    printf("Пользователь успешно создан.\n");
+}
+
+int main() {
+    char user[64];
+    char password[64];
+    int choice;
+    int admin;
+
+    printf("Login: ");
+    read_line(user, sizeof(user));
+
+    printf("Password: ");
+    read_line(password, sizeof(password));
+
+    connect_db(user, password);
+    admin = is_admin_user();
+
+    while (1) {
+        printf("\n================ МЕНЮ ================\n");
+        printf("1. Показать всех клиентов\n");
+        printf("2. Поиск по тренеру\n");
+
+        if (admin) {
+            printf("3. Добавить клиента\n");
+            printf("4. Обновить клиента\n");
+            printf("5. Удалить клиентов по тренеру\n");
+            printf("6. Очистить таблицу\n");
+            printf("7. Создать нового пользователя БД\n");
+        }
+
+        printf("0. Выход\n");
+        printf("Ваш выбор: ");
+        choice = read_int();
+
+        if (choice == 0) {
+            EXEC SQL DISCONNECT ALL;
+            printf("Выход из программы.\n");
+            return 0;
+        }
+
+        switch (choice) {
+            case 1:
+                show_all_clients();
+                break;
+            case 2:
+                search_by_trainer();
+                break;
+            case 3:
+                if (admin) add_client_menu(); else printf("Нет доступа.\n");
+                break;
+            case 4:
+                if (admin) update_client_menu(); else printf("Нет доступа.\n");
+                break;
+            case 5:
+                if (admin) delete_by_trainer_menu(); else printf("Нет доступа.\n");
+                break;
+            case 6:
+                if (admin) clear_clients_menu(); else printf("Нет доступа.\n");
+                break;
+            case 7:
+                if (admin) create_user_menu(); else printf("Нет доступа.\n");
+                break;
+            default:
+                printf("Неверный пункт меню.\n");
+        }
+    }
+
+    return 0;
+}
